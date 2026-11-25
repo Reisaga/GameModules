@@ -23,7 +23,7 @@ local currentJobId = game.JobId
 
 local env = (getgenv and getgenv()) or _G
 env.HopVisitedServers = env.HopVisitedServers or {}
-if currentJobId and currentJobId ~= "" then
+if type(currentJobId) == "string" and currentJobId ~= "" then
 	env.HopVisitedServers[currentJobId] = true
 end
 
@@ -37,6 +37,7 @@ local isScanning = false
 local scanGeneration = 0
 local allDiscoveredServers = {}
 local statusParagraph = nil
+local joinJobId = ""
 
 local gameName = "Roblox Experience"
 pcall(function()
@@ -46,6 +47,47 @@ pcall(function()
 	end
 end)
 
+local function sanitizeJobId(rawId)
+	if type(rawId) ~= "string" then
+		return nil
+	end
+	local cleaned = rawId:gsub("[%s\r\n\t]+", "")
+	if #cleaned < 10 or #cleaned > 128 then
+		return nil
+	end
+	return cleaned
+end
+
+local function selectOptimalServer(serverList, minCount, maxCount, visitedMap)
+	local candidates = {}
+	for index = 1, #serverList do
+		local server = serverList[index]
+		local playing = tonumber(server.playing) or 0
+		local maxSlots = tonumber(server.maxPlayers) or 0
+		local serverId = tostring(server.id or "")
+		if serverId ~= "" and maxSlots > playing and playing >= minCount and playing <= maxCount and not visitedMap[serverId] then
+			table.insert(candidates, server)
+		end
+	end
+
+	if #candidates == 0 then
+		return nil
+	end
+
+	table.sort(candidates, function(first, second)
+		local firstPlaying = tonumber(first.playing) or 0
+		local secondPlaying = tonumber(second.playing) or 0
+		if firstPlaying ~= secondPlaying then
+			return firstPlaying < secondPlaying
+		end
+		local firstFree = (tonumber(first.maxPlayers) or 0) - firstPlaying
+		local secondFree = (tonumber(second.maxPlayers) or 0) - secondPlaying
+		return firstFree > secondFree
+	end)
+
+	return candidates[1]
+end
+
 local VindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Skinny-yz/VVind-UI/refs/heads/main/src.lua"))()
 VindUI:PreloadIcons({ "Lucide", "Material", "Phosphor", "SF" })
 VindUI:SetScaleRange(0.75, 1.35)
@@ -54,7 +96,7 @@ local Window = VindUI:CreateWindow({
 	Title = "Low Server Finder",
 	Subtitle = gameName,
 	Icon = "Lucide:server",
-	Size = UDim2.fromOffset(590, 440),
+	Size = UDim2.fromOffset(590, 450),
 	MinSize = Vector2.new(460, 330),
 	Draggable = true,
 	Resizable = true,
@@ -62,11 +104,13 @@ local Window = VindUI:CreateWindow({
 	DefaultTab = "Finder",
 })
 
-local Tabs = {}
-Tabs.Finder = Window:AddTab({ Name = "Server Finder", Icon = "Lucide:server" })
-Tabs.Settings = Window:AddTab({ Name = "Settings", Icon = "Lucide:settings" })
+local Tabs = {
+	Finder = Window:AddTab({ Name = "Server Finder", Icon = "Lucide:server" }),
+	JobId = Window:AddTab({ Name = "Job ID", Icon = "Lucide:hash" }),
+	Settings = Window:AddTab({ Name = "Settings", Icon = "Lucide:settings" }),
+}
 
-local updateStatusText = function(title, body)
+local function updateStatusText(title, body)
 	if statusParagraph and statusParagraph.Set then
 		statusParagraph:SetTitle(title)
 		statusParagraph:Set(body)
@@ -154,27 +198,7 @@ attemptAutoHop = function()
 		return
 	end
 
-	local candidates = {}
-	for _, s in ipairs(allDiscoveredServers) do
-		local pl = tonumber(s.playing) or 0
-		local mx = tonumber(s.maxPlayers) or 0
-		if mx > pl and pl >= minPlayersLimit and pl <= maxPlayersLimit and not env.HopVisitedServers[s.id] then
-			table.insert(candidates, s)
-		end
-	end
-
-	table.sort(candidates, function(a, b)
-		local ap = tonumber(a.playing) or 0
-		local bp = tonumber(b.playing) or 0
-		if ap ~= bp then
-			return ap < bp
-		end
-		local aFree = (tonumber(a.maxPlayers) or 0) - ap
-		local bFree = (tonumber(b.maxPlayers) or 0) - bp
-		return aFree > bFree
-	end)
-
-	local target = candidates[1]
+	local target = selectOptimalServer(allDiscoveredServers, minPlayersLimit, maxPlayersLimit, env.HopVisitedServers)
 	if not target then
 		updateStatusText("Dang tim", string.format("Chua thay server <= %d nguoi. Tiep tuc quet...", maxPlayersLimit))
 		task.delay(1.5, function()
@@ -185,13 +209,14 @@ attemptAutoHop = function()
 		return
 	end
 
-	env.HopVisitedServers[target.id] = true
+	local targetId = tostring(target.id)
+	env.HopVisitedServers[targetId] = true
 	autoHopInProgress = true
-	updateStatusText("Dich chuyen", string.format("Dang vao server %d nguoi (ID: %s)", target.playing, target.id))
+	updateStatusText("Dich chuyen", string.format("Dang vao server %d nguoi (ID: %s)", target.playing, targetId))
 	VindUI:Notify({ Title = "Auto Hop", Text = string.format("Vao server %d nguoi...", target.playing), Type = "success", Duration = 3 })
 
 	local ok, err = pcall(function()
-		TeleportService:TeleportToPlaceInstance(placeId, target.id, LocalPlayer)
+		TeleportService:TeleportToPlaceInstance(placeId, targetId, LocalPlayer)
 	end)
 
 	if not ok then
@@ -214,7 +239,7 @@ attemptAutoHop = function()
 	end
 end
 
-local fetchServers = function(cursor)
+local function fetchServers(cursor)
 	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", placeId)
 	if cursor and cursor ~= "" then
 		url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
@@ -344,6 +369,116 @@ Tabs.Finder:AddButton({
 	end,
 })
 
+Tabs.JobId:AddSection("Vao Server Theo Job ID", "Lucide:log-in")
+
+local jobIdBox = Tabs.JobId:AddTextbox({
+	Text = "Nhap Job ID",
+	Description = "Dan ma Job ID cua server muon vao",
+	Icon = "Lucide:hash",
+	Placeholder = "Dan Job ID vao day...",
+	Default = "",
+	Callback = function(text)
+		local sanitized = sanitizeJobId(text)
+		if sanitized then
+			joinJobId = sanitized
+		else
+			joinJobId = ""
+		end
+	end,
+})
+
+Tabs.JobId:AddButton({
+	Text = "Vao Server (Join Job ID)",
+	Description = "Teleport truc tiep den Job ID da nhap",
+	Icon = "Lucide:log-in",
+	Callback = function()
+		local targetId = joinJobId
+		if targetId == "" and jobIdBox and jobIdBox.Get then
+			local rawValue = jobIdBox:Get()
+			local sanitized = sanitizeJobId(rawValue)
+			if sanitized then
+				targetId = sanitized
+			end
+		end
+
+		if targetId == "" then
+			VindUI:Notify({
+				Title = "Job ID khong hop le",
+				Text = "Vui long nhap ma Job ID hop le truoc!",
+				Type = "warning",
+				Duration = 3,
+			})
+			return
+		end
+
+		if targetId == game.JobId then
+			VindUI:Notify({
+				Title = "Trung Job ID",
+				Text = "Ban dang o trong server nay roi!",
+				Type = "warning",
+				Duration = 3,
+			})
+			return
+		end
+
+		VindUI:Notify({
+			Title = "Dang vao server",
+			Text = "Dang gui yeu cau vao Job ID: " .. targetId,
+			Type = "info",
+			Duration = 3,
+		})
+
+		local ok, err = pcall(function()
+			(game:GetService("TeleportService")):TeleportToPlaceInstance(game.PlaceId, targetId)
+		end)
+
+		if not ok then
+			VindUI:Notify({
+				Title = "Loi dich chuyen",
+				Text = tostring(err),
+				Type = "error",
+				Duration = 4,
+			})
+		end
+	end,
+})
+
+Tabs.JobId:AddDivider()
+Tabs.JobId:AddSection("Thong tin Server Hien Tai", "Lucide:info")
+
+Tabs.JobId:AddParagraph({
+	Title = "Job ID hien tai cua ban",
+	Icon = "Lucide:fingerprint",
+	Text = game.JobId ~= "" and game.JobId or "Khong ro Job ID",
+})
+
+Tabs.JobId:AddButton({
+	Text = "Sao chep Job ID hien tai",
+	Description = "Copy ma Job ID de gui cho nguoi khac",
+	Icon = "Lucide:copy",
+	Callback = function()
+		local setclipboard = (syn and syn.write_clipboard)
+			or (getgenv and getgenv().setclipboard)
+			or setclipboard
+		if setclipboard and game.JobId ~= "" then
+			pcall(setclipboard, game.JobId)
+			VindUI:Notify({
+				Title = "Da sao chep",
+				Text = "Job ID da duoc luu vao bo nho tam!",
+				Type = "success",
+				Duration = 3,
+			})
+		else
+			VindUI:Notify({
+				Title = "Job ID hien tai",
+				Text = tostring(game.JobId),
+				Type = "info",
+				Duration = 6,
+			})
+		end
+	end,
+})
+
 Tabs.Settings:AddSection("Giao dien & Cai dat", "Lucide:sliders-horizontal")
 
 Tabs.Settings:AddToggle({
@@ -403,7 +538,7 @@ Window:Open()
 
 VindUI:Notify({
 	Title = "Low Server Finder",
-	Text = "Che do tim server it nguoi (Delay 30s) da bat!",
+	Text = "Giao dien Vind UI da san sang!",
 	Type = "success",
 	Duration = 3,
 })
