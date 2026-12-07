@@ -1,9 +1,3 @@
--- ============================================================================
--- TzuanLogEnv (.lph) Luraph Deobfuscator — Luraph v15.2 (devirt + luaclean)
--- Discord https://discord.com/invite/usv255Pw4t
--- Time: 213056.45 ms | Strings: 461 | URLs: 9 | Webhooks: 0
--- ============================================================================
-
 if (function()
 	if typeof(game) == "Instance" then
 		if typeof(workspace) == "Instance" then
