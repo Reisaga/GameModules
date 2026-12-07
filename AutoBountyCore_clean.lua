@@ -1,9 +1,3 @@
--- ============================================================================
--- TzuanLogEnv (.lph) Luraph Deobfuscator — Luraph v15.2 (devirt + luaclean)
--- Discord https://discord.com/invite/usv255Pw4t
--- Time: 13381.09 ms | Strings: 342 | URLs: 4 | Webhooks: 0
--- ============================================================================
-
 repeat
 	wait()
 until game:IsLoaded()
