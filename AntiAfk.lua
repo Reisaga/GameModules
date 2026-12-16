@@ -6,8 +6,6 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Stats = game:GetService("Stats")
-local TeleportService = game:GetService("TeleportService")
-local GuiService = game:GetService("GuiService")
 
 local localPlayer = Players.LocalPlayer
 while not localPlayer do
@@ -32,9 +30,6 @@ local string_find = string.find
 local string_format = string.format
 local os_clock = os.clock
 local table_clear = table.clear
-local task_spawn = task.spawn
-local task_wait = task.wait
-local task_delay = task.delay
 
 local GUI_NAME = "AntiAfkMonitorUI"
 local CARD_WIDTH = 264
@@ -43,11 +38,9 @@ local TILE_WIDTH = 76
 local TILE_HEIGHT = 54
 local TILE_Y = 44
 
-local SILENCE_INTERVAL = 0
-local PATCH_INTERVAL = 0
-local PULSE_INTERVAL = 0
-local REJOIN_DELAY = 0
-local RECONNECT_WATCH_INTERVAL = 0
+local SILENCE_INTERVAL = 60
+local PATCH_INTERVAL = 90
+local GC_SCAN_COOLDOWN = 60
 local GC_SCAN_BUDGET = 8
 
 local AFK_NAME_HINTS = {
@@ -81,12 +74,6 @@ local has_debug = type(debug) == "table"
     and type(debug.setupvalue) == "function"
     and type(debug.info) == "function"
     and type(islclosure) == "function"
-local has_teleport_hook = type(TeleportService) == "table"
-    or (type(typeof) == "function" and typeof(TeleportService) == "Instance")
-
-local last_place_id = game.PlaceId
-local last_job_id = game.JobId
-local rejoin_attempts = 0
 
 local coreGuiOk, coreGui = pcall(function()
     return game:GetService("CoreGui")
@@ -226,8 +213,6 @@ local is_alive = true
 local silenced_conns = {}
 local patched_upvalues = {}
 local afk_pulse_fns = {}
-local teleport_guard_conns = {}
-local rejoin_thread = nil
 
 local function cleanup()
     if not is_alive then
@@ -253,13 +238,6 @@ local function cleanup()
         pcall(debug.setupvalue, entry.fn, entry.index, entry.original)
     end
     table_clear(patched_upvalues)
-    for i = 1, #teleport_guard_conns do
-        local conn = teleport_guard_conns[i]
-        if conn and conn.Connected then
-            conn:Disconnect()
-        end
-    end
-    table_clear(teleport_guard_conns)
     table_clear(afk_pulse_fns)
     if screenGui and screenGui.Parent then
         screenGui:Destroy()
@@ -417,64 +395,6 @@ local function pulse_afk_functions()
     end
 end
 
-local function guard_rejoin()
-    local ok, conn = pcall(function()
-        return TeleportService.TeleportInitFailed:Connect(function(_, result)
-            rejoin_attempts += 1
-            if rejoin_attempts > 3 then
-                return
-            end
-            task_spawn(function()
-                if REJOIN_DELAY > 0 then
-                    task_wait(REJOIN_DELAY)
-                end
-                pcall(TeleportService.TeleportToPlaceInstance, TeleportService, last_place_id, last_job_id, localPlayer)
-            end)
-        end)
-    end)
-    if ok and conn then
-        teleport_guard_conns[#teleport_guard_conns + 1] = conn
-    end
-end
-
-local function guard_leave_prompt()
-    local ok, conn = pcall(function()
-        return GuiService.MenuOpened:Connect(function() end)
-    end)
-    if ok and conn then
-        teleport_guard_conns[#teleport_guard_conns + 1] = conn
-    end
-    local ok2, conn2 = pcall(function()
-        return game:GetService("CoreGui").ChildAdded:Connect(function(child)
-            if child.Name == "LeaveGame" or child.Name == "LeavePrompt" then
-                pcall(function()
-                    child:Destroy()
-                end)
-            end
-        end)
-    end)
-    if ok2 and conn2 then
-        teleport_guard_conns[#teleport_guard_conns + 1] = conn2
-    end
-end
-
-local function watch_reconnect()
-    if rejoin_thread then
-        return
-    end
-    rejoin_thread = task_spawn(function()
-        while is_alive do
-            if game.PlaceId ~= last_place_id or game.JobId ~= last_job_id then
-                last_place_id = game.PlaceId
-                last_job_id = game.JobId
-            end
-            if RECONNECT_WATCH_INTERVAL > 0 then
-                task_wait(RECONNECT_WATCH_INTERVAL)
-            end
-        end
-    end)
-end
-
 connections[#connections + 1] = closeButton.MouseEnter:Connect(function()
     closeButton.TextColor3 = CLOSE_HOVER
 end)
@@ -576,37 +496,25 @@ connections[#connections + 1] = RunService.Heartbeat:Connect(function(dt)
     end
 end)
 
-pcall(guard_rejoin)
-pcall(guard_leave_prompt)
-pcall(watch_reconnect)
-
-task_spawn(function()
+task.spawn(function()
     while is_alive do
         pcall(silence_idled_connections)
-        if SILENCE_INTERVAL > 0 then
-            task_wait(SILENCE_INTERVAL)
-        end
+        task.wait(SILENCE_INTERVAL)
     end
 end)
 
-task_spawn(function()
-    if PATCH_INTERVAL > 0 then
-        task_wait(PATCH_INTERVAL)
-    end
+task.spawn(function()
+    task.wait(10)
     while is_alive do
         pcall(scan_and_patch_afk)
         pcall(find_afk_pulse_functions)
-        if PATCH_INTERVAL > 0 then
-            task_wait(PATCH_INTERVAL)
-        end
+        task.wait(PATCH_INTERVAL)
     end
 end)
 
-task_spawn(function()
+task.spawn(function()
     while is_alive do
         pcall(pulse_afk_functions)
-        if PULSE_INTERVAL > 0 then
-            task_wait(PULSE_INTERVAL)
-        end
+        task.wait(45)
     end
 end)
